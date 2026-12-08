@@ -19,11 +19,8 @@ def _payload_value(strategy_result):
     return strategy_result
 
 
-def publish_feedback(strategy_result):
-    payload = json.dumps(_payload_value(strategy_result))
-
+def _publish(topic, payload):
     feedback_type = os.environ.get('FEEDBACK_TYPE', 'INTERNAL').upper()
-    topic = os.environ.get('FEEDBACK_TOPIC', 'default/topic')
 
     if feedback_type == "INTERNAL":
         iot_client = boto3.client('iot-data')
@@ -63,6 +60,41 @@ def publish_feedback(strategy_result):
 
     else:
         raise ValueError(f"Unsupported feedback type: {feedback_type}")
+
+
+def _federation_topics():
+    # topics of feedback.topics from federation.json, shipped next to the pipeline
+    for root in (os.environ.get("LAMBDA_TASK_ROOT"), os.path.dirname(os.path.dirname(__file__))):
+        if root and os.path.isfile(os.path.join(root, "federation.json")):
+            with open(os.path.join(root, "federation.json"), encoding="utf-8") as f:
+                return set(json.load(f).get("topics", {}).values())
+    return set()
+
+
+def publish_feedback(strategy_result):
+    """Publish the result of a strategy.
+
+    A result with "messages" ([{"topic": ..., "body": ...}]) publishes every message to its
+    topic; each topic must be one of the topics of the federation (feedback.topic or
+    feedback.topics). Any other result is published to feedback.topic as before.
+    """
+    feedback_type = os.environ.get('FEEDBACK_TYPE', 'INTERNAL').upper()
+    if feedback_type not in ("INTERNAL", "EXTERNAL"):
+        raise ValueError(f"Unsupported feedback type: {feedback_type}")
+
+    default_topic = os.environ.get('FEEDBACK_TOPIC')
+
+    if isinstance(strategy_result, dict) and "messages" in strategy_result:
+        allowed = _federation_topics() | ({default_topic} if default_topic else set())
+        for message in strategy_result["messages"]:
+            topic = message["topic"]
+            if topic not in allowed:
+                raise ValueError(f"Topic '{topic}' is not a feedback topic of this federation: {sorted(allowed)}")
+            _publish(topic, json.dumps(_payload_value(message)))
+    else:
+        if not default_topic and _federation_topics():
+            raise ValueError("This federation has no feedback.topic, return 'messages' with a topic each")
+        _publish(default_topic or 'default/topic', json.dumps(_payload_value(strategy_result)))
 
     return {
         'statusCode': 200,

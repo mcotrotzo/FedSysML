@@ -284,6 +284,52 @@ When a twin is redeployed with changed configs (new device, changed constant),
 generate the federation again with the new configs and run `terraform apply`. The
 changed package is then redeployed; no strategy code has to change.
 
+## 6. Federation context — `twins`, `topics`, `trigger` and `messages`
+
+Besides the collected values, `event` contains three reserved keys:
+
+| Key | Content |
+| --- | --- |
+| `event["twins"]` | names of the twins in `strategies`, in order, e.g. `["TwinA", "TwinB", "TwinC"]` |
+| `event["topics"]` | `feedback.topics` of `fedtwin.json`, by twin name |
+| `event["trigger"]` | twin and strategy that fired, e.g. `{"twin": "TwinB", "strategy": "experimentStrategy"}` |
+
+`trigger` needs no change of the `digital-twin-manager`: the tool gives the pipeline Lambda
+one alias per twin (`<twin>_pipeline`) and registers that alias in the event registry of
+the twin. The pipeline reads the twin from the alias it was invoked with; the strategy
+comes from the event. The alias names end with `_pipeline`, so the existing permission of
+the event checker (`lambda:InvokeFunction` on `*_pipeline`) covers them.
+Do not name a new strategy `twins`, `topics` or `trigger`.
+
+To publish to more than one topic, list the topics by twin in `fedtwin.json`:
+
+```json
+"feedback": { "type": "INTERNAL",
+              "topics": { "TwinA": "TwinA/iot-data",
+                          "TwinB": "TwinB/iot-data",
+                          "TwinC": "TwinC/iot-data" } }
+```
+
+and return `messages`, one per topic:
+
+```python
+from twin_configs import device_id
+
+def lambda_handler(event, context):
+    twin = event["trigger"]["twin"]
+    return {"messages": [{
+        "topic": event["topics"][twin],
+        "body": {"iotDeviceId": device_id(twin, "imFederated"), "time": now(), "imFederated": "true"},
+    }]}
+```
+
+Every topic of a message must be one of `feedback.topics` or `feedback.topic`, otherwise
+the feedback phase fails. A result without `messages` is published to `feedback.topic` as
+before. Every twin in `feedback.topics` must appear in `strategies`.
+
+The entry of the new strategy from `fedtwin.json` is shipped as `federation.json` and can
+be read with `twin_configs.federation()`.
+
 ## Command-line options
 
 `main.py` (Docker: `generate`) accepts:

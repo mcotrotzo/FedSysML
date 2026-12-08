@@ -44,7 +44,9 @@ class BrokerConfig(BaseModel):
 
 class Feedback(BaseModel):
     type: str
-    topic: str
+    topic: Optional[str] = None
+    # topics a strategy may publish to, by twin name, e.g. {"TwinA": "TwinA/iot-data"}
+    topics: dict[str, str] = {}
     brokerKey: Optional[str] = None
     brokerConfig: Optional[BrokerConfig] = None
 
@@ -118,6 +120,13 @@ class FederationConfig(BaseModel):
                         raise ValueError(f"Strategy '{strategy_name}' not found in Twin '{twin_name}'")
                     new_strategy.resolved_twins.append(twin)
                     new_strategy.resolved_strategies.append(strategy)
+
+                if not new_strategy.feedback.topic and not new_strategy.feedback.topics:
+                    raise ValueError(f"Feedback of '{new_strategy.name}' needs 'topic' or 'topics'")
+                participants = {ref.split(".")[0] for ref in new_strategy.strategies}
+                unknown = set(new_strategy.feedback.topics) - participants
+                if unknown:
+                    raise ValueError(f"Feedback topics of '{new_strategy.name}' name twins that are not in its strategies: {sorted(unknown)}")
 
                 if new_strategy.feedback.type == "EXTERNAL":
                     key = new_strategy.feedback.brokerKey

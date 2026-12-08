@@ -58,3 +58,10 @@ def const_value(twin, property_name):
             if prop.get("name") == property_name and "initValue" in prop:
                 return prop["initValue"]
     raise ValueError(f"Twin {twin} has no constant {property_name}")
+
+
+@functools.lru_cache(maxsize=None)
+def federation():
+    """Entry of this new strategy from fedtwin.json: name, strategies, twins, topic, topics."""
+    with open(os.path.join(os.environ.get("LAMBDA_TASK_ROOT", "."), "federation.json"), encoding="utf-8") as f:
+        return json.load(f)

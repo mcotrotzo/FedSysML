@@ -123,7 +123,7 @@ class TerraformPipelineTests(unittest.TestCase):
             self.assertNotIn("states.amazonaws.com", terraform)
             self.assertIn(
                 '{type = "lambda", address = '
-                "aws_lambda_function.CombinedStrategy_pipeline.arn}",
+                "aws_lambda_alias.CombinedStrategy_pipeline_Source.arn}",
                 terraform,
             )
             self.assertIn('"lambda:InvokeFunction"', terraform)
@@ -234,12 +234,12 @@ class TerraformPipelineTests(unittest.TestCase):
             )
             self.assertIn(
                 '{type = "lambda", address = '
-                "aws_lambda_function.FirstCombined_pipeline.arn}",
+                "aws_lambda_alias.FirstCombined_pipeline_Source.arn}",
                 terraform,
             )
             self.assertIn(
                 '{type = "lambda", address = '
-                "aws_lambda_function.SecondCombined_pipeline.arn}",
+                "aws_lambda_alias.SecondCombined_pipeline_Source.arn}",
                 terraform,
             )
 
