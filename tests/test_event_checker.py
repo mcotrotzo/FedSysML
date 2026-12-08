@@ -371,7 +371,7 @@ class EventEvaluationTests(EventCheckerTestCase):
                 "inputParameters": [],
             },
         }
-        self.event_checker.DIGITAL_TWIN_INFO["config_events"] = [
+        self.event_checker.CONFIG_EVENTS = [
             matching,
             not_matching,
         ]
@@ -407,7 +407,7 @@ class EventEvaluationTests(EventCheckerTestCase):
                 "inputParameters": [],
             },
         }
-        self.event_checker.DIGITAL_TWIN_INFO["config_events"] = [event_config]
+        self.event_checker.CONFIG_EVENTS = [event_config]
 
         with (
             patch.object(self.event_checker, "fetch_value") as fetch_value,

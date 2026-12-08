@@ -80,6 +80,7 @@ resource "aws_lambda_function" "{self.name}" {{
   handler          = "{self.handler}"
   runtime          = "{self.runtime}"
   timeout          = {self.timeout}
+  publish          = true
   {layers_line}
 
   environment {{
@@ -110,6 +111,39 @@ def _twin_config_files(path: str) -> list[str]:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Twin config not found: {path}")
     return [path]
+
+
+TWIN_ALIAS_SUFFIX = "_pipeline"
+
+
+def _alias_resource(strategy_name: str, twin_name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", f"{strategy_name}_pipeline_{twin_name}")
+
+
+def _twin_alias(strategy_name: str, twin_name: str) -> str:
+    """Alias of the pipeline Lambda for one twin; its name carries the twin to the pipeline.
+
+    The name ends with '_pipeline' so that the existing event checker permission
+    (lambda:InvokeFunction on '*_pipeline') also covers the alias.
+    """
+    return f"""
+resource "aws_lambda_alias" "{_alias_resource(strategy_name, twin_name)}" {{
+  name             = "{twin_name}{TWIN_ALIAS_SUFFIX}"
+  function_name    = aws_lambda_function.{strategy_name}_pipeline.function_name
+  function_version = aws_lambda_function.{strategy_name}_pipeline.version
+}}"""
+
+
+def _federation_description(ns) -> dict:
+    """The entry of one new strategy from fedtwin.json, shipped with its package."""
+    strategies = list(getattr(ns, "strategies", []) or [])
+    return {
+        "name": ns.name,
+        "strategies": strategies,
+        "twins": list(dict.fromkeys(ref.split(".")[0] for ref in strategies)),
+        "topic": getattr(ns.feedback, "topic", None),
+        "topics": dict(getattr(ns.feedback, "topics", {}) or {}),
+    }
 
 
 class TerraformConfig:
@@ -222,6 +256,8 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
         shutil.copytree(FEEDBACK_PATH, os.path.join(build_dir, "feedback"), ignore=ignore)
         shutil.copytree(strategy_source, os.path.join(build_dir, "strategy"), ignore=ignore)
         shutil.copy2(TWIN_CONFIGS_MODULE, os.path.join(build_dir, "twin_configs.py"))
+        with open(os.path.join(build_dir, "federation.json"), "w", encoding="utf-8") as f:
+            json.dump(_federation_description(ns), f, indent=2)
         for twin, path in self.twin_configs:
             target = os.path.join(build_dir, "twins", twin)
             os.makedirs(target, exist_ok=True)
@@ -268,7 +304,8 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
         feedback = ns.feedback
         feedback_type = feedback.type.upper()
         deployer.add_env("FEEDBACK_TYPE", feedback_type)
-        deployer.add_env("FEEDBACK_TOPIC", feedback.topic)
+        if feedback.topic:
+            deployer.add_env("FEEDBACK_TOPIC", feedback.topic)
 
         if feedback_type == "EXTERNAL":
             if not feedback.brokerConfig:
@@ -285,6 +322,8 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
         else:
             raise ValueError(f"Unsupported feedback type '{feedback.type}' for '{ns.name}'")
 
+        for twin_name in dict.fromkeys(t.name for t in ns.resolved_twins):
+            self.tf_blocks.append(_twin_alias(ns.name, twin_name))
         self.tf_blocks.append(deployer.generate())
 
     def _create_ssm_parameters(self, new_strategies):
@@ -293,7 +332,8 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
             for twin, strategy in zip(ns.resolved_twins, ns.resolved_strategies):
                 p_name = f"{twin.ssm_registry_prefix}/{strategy.eventName}"
                 if p_name not in ssm_map: ssm_map[p_name] = (twin.region.replace("-", "_"), [])
-                ssm_map[p_name][1].append(f"aws_lambda_function.{ns.name}_pipeline.arn")
+                # each twin calls the pipeline through its own alias, so the pipeline knows the twin
+                ssm_map[p_name][1].append(f"aws_lambda_alias.{_alias_resource(ns.name, twin.name)}.arn")
 
         for p_name, (alias, arns) in ssm_map.items():
             targets = ", ".join(f'{{type = "lambda", address = {arn}}}' for arn in arns)

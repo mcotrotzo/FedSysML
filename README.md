@@ -66,7 +66,7 @@ Event checker -> Pipeline Lambda: collect -> strategy -> feedback
 - **Your combined strategy**: your `lambda_function.py`, which receives all collected values as input and computes a new result.
 - **Feedback phase**: takes the return value of your strategy and publishes it over MQTT, either to the internal broker or to an external one, depending on `feedback.type`.
 
-The generated SSM registry entry contains the pipeline Lambda ARN with `type = "lambda"`. The `digital-twin-manager` event checker invokes it asynchronously.
+The generated SSM registry entry of each twin points to the pipeline Lambda. The `digital-twin-manager` event checker invokes it asynchronously.
 
 If you already have a deployment based on the previous three-Lambda Step Functions workflow, follow the [migration guide](MIGRATION.md) before applying the newly generated Terraform.
 
@@ -181,7 +181,7 @@ def lambda_handler(event, context):
 
 ### Accessing input values
 
-The collector phase puts every input strategy's current values into `event`, keyed by your **new strategy's name** (not the source twin's name). From there, drill down by strategy name and attribute:
+`event` contains the current values of the input parameters, by new strategy, strategy and attribute:
 
 ```
 event["YourStrategyName"]["theSingleStrategyName"]["theAttribute"]
@@ -192,16 +192,14 @@ In the example above, the new strategy is called `ConsumptionStrategy`, so:
 - `event["ConsumptionStrategy"]["production"]["generatedPower"]` — comes from `PV.production`
 - `event["ConsumptionStrategy"]["status"]["chargeValue"]` — comes from `Battery.status`
 
-Note that only the strategy name (`production`, `status`) is used as the key inside `event["ConsumptionStrategy"]`, not the twin name (`PV`, `Battery`) — the twin name in `fedtwin.json`'s `strategies` list is only there to tell the collector phase _where_ to fetch the value from.
-
 ### Return value and feedback behavior
 
 Whatever your `lambda_handler` returns is passed to the feedback phase, which handles it in one of two ways:
 
-1. **If your return value has a `body` field** (as in the example above), the feedback phase takes the contents of `body` _only_ — without the surrounding `statusCode`/`body` wrapper — and publishes that to the configured topic.
-2. **Otherwise**, it publishes the entire return value as-is.
+1. If the return value has a `body`, the content of `body` is published to `feedback.topic`.
+2. Otherwise the whole return value is published.
 
-So in the example, what actually gets published to `Battery/iot-data` is just:
+In the example, `Battery/iot-data` receives:
 
 ```json
 {
@@ -210,8 +208,6 @@ So in the example, what actually gets published to `Battery/iot-data` is just:
   "consumption": 12.5
 }
 ```
-
-not the outer `{"statusCode": 200, "body": "..."}` object.
 
 ## 5. Twin configs — `--twin_config` and `twin_configs.py`
 
@@ -283,6 +279,143 @@ when the Lambda starts instead of publishing to a wrong device.
 When a twin is redeployed with changed configs (new device, changed constant),
 generate the federation again with the new configs and run `terraform apply`. The
 changed package is then redeployed; no strategy code has to change.
+
+## 6. Several feedback topics
+
+A strategy can publish to more than one topic. List the topics by twin in `fedtwin.json`:
+
+```json
+"feedback": { "type": "INTERNAL",
+              "topics": { "TwinA": "TwinA/iot-data",
+                          "TwinB": "TwinB/iot-data",
+                          "TwinC": "TwinC/iot-data" } }
+```
+
+Every twin in `topics` must appear in `strategies`. `topic` and `topics` can be combined.
+How a strategy publishes to these topics is shown in section 7.
+
+## 7. Strategy code reference — what you can read and do
+
+### What happens on every call
+
+1. A twin in `strategies` fires its strategy.
+2. The **collector** fetches the current values of all input parameters of the strategies
+   in `strategies` from the hot readers of their twins.
+3. Your `lambda_handler(event, context)` runs. `trigger()` tells you which twin fired.
+4. The **feedback** phase publishes what you return.
+
+### What you can read
+
+**`event` — current values of the input parameters**
+
+```python
+event["<new strategy name>"]["<strategy name>"]["<input parameter>"]
+event["ExperimentFederatedStrategy"]["experimentStrategy"]["temperature"]   # e.g. 25.0
+```
+
+Only input parameters are collected. If several twins have a strategy with the same name
+and an input parameter with the same name, only one value is kept; give such strategies
+different names.
+
+**`twin_configs` — everything about the deployed twins and the federation**
+
+```python
+from twin_configs import (trigger, federation, device_id, component_device_id,
+                          component_of, const_value, hot_reader, twin_config)
+```
+
+| Call | Returns | Example |
+| --- | --- | --- |
+| `trigger()` | twin and strategy that fired this call | `{"twin": "TwinB", "strategy": "experimentStrategy"}` |
+| `federation()` | the entry of this strategy in `fedtwin.json` | `["name"]`, `["strategies"]`, `["twins"]`, `["topic"]`, `["topics"]` |
+| `device_id(twin, property)` | ID of the IoT device that has the property | `device_id("TwinA", "imFederated")` |
+| `component_device_id(twin, component)` | ID of the device behind a component | `component_device_id("TwinA", "sensor")` |
+| `component_of(twin, property)` | name of the component with the property | `"sensor"` |
+| `const_value(twin, property)` | deployed value of a constant attribute | `const_value("TwinA", "threshold")` → `20.0` |
+| `hot_reader(twin)` | `hot_reader_arn`, `workspace_id`, `region`, `entity_id` | to read any value of a twin yourself |
+| `twin_config(twin, file)` | any shipped config file, parsed | `twin_config("TwinA", "config_events.json")` |
+
+`trigger()` is only available while the strategy runs. The helpers with a `twin` argument
+need `--twin_config` for that twin (section 5).
+
+**Environment variables**
+
+| Variable | Content |
+| --- | --- |
+| `FEEDBACK_TYPE` | `INTERNAL` or `EXTERNAL` |
+| `FEEDBACK_TOPIC` | `feedback.topic`, if set |
+| `PARAMETERS` | description of all input parameters (twin, entity, component, property, hot reader) |
+| `BROKER_URL`, `BROKER_PORT`, ... | broker of `EXTERNAL` feedback |
+
+### What you can do
+
+**Publish one result to `feedback.topic`** — return a `body` (or any JSON value):
+
+```python
+return {"statusCode": 200, "body": json.dumps({"iotDeviceId": ..., "time": ..., "consumption": 12.5})}
+```
+
+**Publish to several topics** — list them in `feedback.topics` and return `messages`:
+
+```python
+from twin_configs import device_id, federation, trigger
+
+def lambda_handler(event, context):
+    twin = trigger()["twin"]
+    return {"messages": [{
+        "topic": federation()["topics"][twin],
+        "body": {"iotDeviceId": device_id(twin, "imFederated"), "time": now(), "imFederated": "true"},
+    }]}
+```
+
+Every topic must be one of `feedback.topic` or `feedback.topics`; another topic fails the call.
+
+**Write into a twin** — a message is stored by a twin like a reading of one of its devices.
+Publish to `<twin>/iot-data` with `iotDeviceId` (the device), `time` (ISO 8601, UTC, a new
+value for every message) and the property names with their values:
+
+```json
+{"iotDeviceId": "dsrUtwe35dDpUbT7JHW5EK", "time": "2026-12-08T16:12:03.120Z", "imFederated": "true"}
+```
+
+**React to the firing twin** — use `trigger()`:
+
+```python
+if trigger()["twin"] == "TwinB":
+    ...
+```
+
+**Use all participating twins** — use `federation()["twins"]`:
+
+```python
+messages = [{"topic": federation()["topics"][twin], "body": ...} for twin in federation()["twins"]]
+```
+
+**Read values that are not input parameters** — call the hot reader of the twin:
+
+```python
+import json, boto3
+from twin_configs import hot_reader
+
+reader = hot_reader("TwinA")
+response = boto3.client("lambda", region_name=reader["region"]).invoke(
+    FunctionName=reader["hot_reader_arn"],
+    Payload=json.dumps({
+        "workspaceId": reader["workspace_id"], "entityId": reader["entity_id"],
+        "componentName": "sensor", "selectedProperties": ["temperature"],
+        "properties": {"temperature": {"definition": {"dataType": {"type": "DOUBLE"}}}},
+    }).encode("utf-8"))
+```
+
+**Stop without publishing** — raise an exception; nothing is published.
+
+### Rules
+
+- Threads started by a strategy must finish before `lambda_handler` returns; Lambda freezes
+  the environment after the return.
+- `time` must be new for every message to a twin; two messages with the same device and
+  `time` overwrite each other.
+- `messages` may only use topics from `feedback.topic` or `feedback.topics`.
 
 ## Command-line options
 

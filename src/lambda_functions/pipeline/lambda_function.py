@@ -36,8 +36,41 @@ def _load_strategy_handler():
     return handler
 
 
+def _twin_configs():
+    # the same module object the strategy gets with "import twin_configs"
+    try:
+        import twin_configs
+    except ImportError:
+        return None
+    return twin_configs
+
+
+TWIN_ALIAS_SUFFIX = "_pipeline"
+
+
+def _trigger(event, context):
+    """Twin and strategy that fired.
+
+    Every twin calls the pipeline through its own alias '<twin>_pipeline' (set up by the
+    federation tool in the event registry), so the twin is the alias it was invoked with.
+    """
+    strategy = event.get("e", {}).get("action", {}).get("functionName")
+    arn = getattr(context, "invoked_function_arn", "") or ""
+    parts = arn.split(":")
+    alias = parts[7] if len(parts) == 8 else None
+    twin = alias[:-len(TWIN_ALIAS_SUFFIX)] if alias and alias.endswith(TWIN_ALIAS_SUFFIX) else None
+    return {"twin": twin, "strategy": strategy}
+
+
 def lambda_handler(event, context):
     collected_values = collect_values(event)
-    strategy_result = _load_strategy_handler()(collected_values, context)
+    configs = _twin_configs()
+    if configs is not None:
+        configs._TRIGGER = _trigger(event, context)
+    try:
+        strategy_result = _load_strategy_handler()(collected_values, context)
+    finally:
+        if configs is not None:
+            configs._TRIGGER = None
     publish_feedback(strategy_result)
     return strategy_result

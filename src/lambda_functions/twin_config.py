@@ -58,3 +58,24 @@ def const_value(twin, property_name):
             if prop.get("name") == property_name and "initValue" in prop:
                 return prop["initValue"]
     raise ValueError(f"Twin {twin} has no constant {property_name}")
+
+
+@functools.lru_cache(maxsize=None)
+def federation():
+    """Entry of this new strategy from fedtwin.json: name, strategies, twins, topic, topics."""
+    with open(os.path.join(os.environ.get("LAMBDA_TASK_ROOT", "."), "federation.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+# set by the pipeline for the duration of one invocation, visible to all threads of it
+_TRIGGER = None
+
+
+def trigger():
+    """Twin and strategy that fired this invocation, e.g. {"twin": "TwinB", "strategy": "s"}.
+
+    Read it while the invocation runs; threads must finish before the handler returns.
+    """
+    if _TRIGGER is None:
+        raise RuntimeError("trigger() is only available while a federated strategy runs")
+    return dict(_TRIGGER)
