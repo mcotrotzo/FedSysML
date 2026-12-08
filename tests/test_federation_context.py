@@ -31,25 +31,68 @@ class FederationDescriptionTests(unittest.TestCase):
         self.assertEqual({"TwinA": "TwinA/iot-data"}, description["topics"])
 
 
-class PipelineContextTests(unittest.TestCase):
-    def test_strategy_gets_twins_topics_and_trigger(self):
-        event = {"e": {"action": {"functionName": "experimentStrategy"}}}
-        context = SimpleNamespace(invoked_function_arn=
-            "arn:aws:lambda:eu-central-1:123456789012:function:ExperimentFederatedStrategy_pipeline:TwinB_pipeline")
-        strategy_handler = Mock(return_value={"messages": []})
+def load_twin_configs():
+    import importlib.util
+    path = os.path.join(os.path.dirname(__file__), "..", "src", "lambda_functions", "twin_config.py")
+    spec = importlib.util.spec_from_file_location("twin_configs_for_tests", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
+
+class PipelineContextTests(unittest.TestCase):
+    def run_pipeline(self, strategy, context, collected=None):
+        configs = load_twin_configs()
+        collected = collected if collected is not None else {"ExperimentFederation": {}}
         with (
-            patch.object(pipeline, "collect_values", return_value={"ExperimentFederation": {}}),
-            patch.object(pipeline, "_federation", return_value=FEDERATION),
-            patch.object(pipeline, "_load_strategy_handler", return_value=strategy_handler),
+            patch.object(pipeline, "collect_values", return_value=collected),
+            patch.object(pipeline, "_twin_configs", return_value=configs),
+            patch.object(pipeline, "_load_strategy_handler", return_value=strategy),
             patch.object(pipeline, "publish_feedback"),
         ):
-            pipeline.lambda_handler(event, context)
+            pipeline.lambda_handler({"e": {"action": {"functionName": "experimentStrategy"}}}, context)
+        return configs
 
-        values = strategy_handler.call_args[0][0]
-        self.assertEqual(["TwinA", "TwinB"], values["twins"])
-        self.assertEqual({"twin": "TwinB", "strategy": "experimentStrategy"}, values["trigger"])
-        self.assertEqual("TwinB/iot-data", values["topics"][values["trigger"]["twin"]])
+    def test_strategy_reads_trigger_from_twin_configs_and_event_is_unchanged(self):
+        context = SimpleNamespace(invoked_function_arn=
+            "arn:aws:lambda:eu-central-1:123456789012:function:ExperimentFederatedStrategy_pipeline:TwinB_pipeline")
+        seen = {}
+        configs_holder = {}
+
+        def strategy(values, ctx):
+            seen["event"] = dict(values)
+            seen["trigger"] = configs_holder["configs"].trigger()
+            return {"messages": []}
+
+        configs = load_twin_configs()
+        configs_holder["configs"] = configs
+        collected = {"ExperimentFederation": {"experimentStrategy": {"temperature": 25.0}}}
+        with (
+            patch.object(pipeline, "collect_values", return_value=collected),
+            patch.object(pipeline, "_twin_configs", return_value=configs),
+            patch.object(pipeline, "_load_strategy_handler", return_value=strategy),
+            patch.object(pipeline, "publish_feedback"),
+        ):
+            pipeline.lambda_handler({"e": {"action": {"functionName": "experimentStrategy"}}}, context)
+
+        self.assertEqual(collected, seen["event"])
+        self.assertEqual({"twin": "TwinB", "strategy": "experimentStrategy"}, seen["trigger"])
+        with self.assertRaises(RuntimeError):
+            configs.trigger()
+
+    def test_trigger_is_cleared_when_the_strategy_fails(self):
+        def failing(values, ctx):
+            raise ValueError("boom")
+        configs = load_twin_configs()
+        with (
+            patch.object(pipeline, "collect_values", return_value={}),
+            patch.object(pipeline, "_twin_configs", return_value=configs),
+            patch.object(pipeline, "_load_strategy_handler", return_value=failing),
+            patch.object(pipeline, "publish_feedback"),
+        ):
+            with self.assertRaises(ValueError):
+                pipeline.lambda_handler({"e": {"action": {"functionName": "s"}}}, None)
+        self.assertIsNone(configs._TRIGGER)
 
     def test_unqualified_invocation_has_no_twin(self):
         context = SimpleNamespace(invoked_function_arn=

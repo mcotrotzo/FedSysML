@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import os
 import sys
 
@@ -37,12 +36,13 @@ def _load_strategy_handler():
     return handler
 
 
-def _federation():
-    path = os.path.join(os.path.dirname(__file__), "federation.json")
-    if not os.path.isfile(path):
-        return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+def _twin_configs():
+    # the same module object the strategy gets with "import twin_configs"
+    try:
+        import twin_configs
+    except ImportError:
+        return None
+    return twin_configs
 
 
 TWIN_ALIAS_SUFFIX = "_pipeline"
@@ -64,11 +64,13 @@ def _trigger(event, context):
 
 def lambda_handler(event, context):
     collected_values = collect_values(event)
-    federation = _federation()
-    # reserved keys next to the new strategy name
-    collected_values["twins"] = federation.get("twins", [])
-    collected_values["topics"] = federation.get("topics", {})
-    collected_values["trigger"] = _trigger(event, context)
-    strategy_result = _load_strategy_handler()(collected_values, context)
+    configs = _twin_configs()
+    if configs is not None:
+        configs._TRIGGER = _trigger(event, context)
+    try:
+        strategy_result = _load_strategy_handler()(collected_values, context)
+    finally:
+        if configs is not None:
+            configs._TRIGGER = None
     publish_feedback(strategy_result)
     return strategy_result
