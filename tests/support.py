@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -40,11 +41,13 @@ def load_event_checker(module_name="event_checker_for_test"):
         raise RuntimeError(f"Cannot load event checker from {event_checker_path}")
 
     module = importlib.util.module_from_spec(spec)
-    digital_twin_info = {"config": {"digital_twin_name": "Source"}, "config_events": []}
-    with patch.dict(
-        os.environ,
-        {"DIGITAL_TWIN_INFO": json.dumps(digital_twin_info)},
-    ):
+    real_open = open
+
+    def open_config(path, *args, **kwargs):
+        if os.path.basename(str(path)) == "config_events.json":
+            return io.StringIO("[]")
+        return real_open(path, *args, **kwargs)
+
+    with patch.dict(os.environ, {"DIGITAL_TWIN_NAME": "Source"}), patch("builtins.open", open_config):
         spec.loader.exec_module(module)
     return module
-
