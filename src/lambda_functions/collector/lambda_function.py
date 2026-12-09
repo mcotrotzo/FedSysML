@@ -35,37 +35,42 @@ class ParameterInfo():
 
     def fetch_value(self):
         if self.hot_reader_arn:
-            lambda_client = boto3.client("lambda", region_name=self.region)
-        
-            payload = {
-                "workspaceId": self.workspace_id,
-                "entityId": self.entity_id,
-                "componentName": self.component_name,
-                "selectedProperties": [self.property_name],
-                "properties": {
-                    self.property_name: {
-                        "definition": {
-                            "dataType": {"type": self.dataType}
+            try:
+                lambda_client = boto3.client("lambda", region_name=self.region)
+
+                payload = {
+                    "workspaceId": self.workspace_id,
+                    "entityId": self.entity_id,
+                    "componentName": self.component_name,
+                    "selectedProperties": [self.property_name],
+                    "properties": {
+                        self.property_name: {
+                            "definition": {
+                                "dataType": {"type": self.dataType}
+                            }
                         }
                     }
                 }
-            }
-        
-            response = lambda_client.invoke(
-                FunctionName=self.hot_reader_arn,
-                InvocationType="RequestResponse",
-                Payload=json.dumps(payload).encode("utf-8")
-            )
 
-            result = json.loads(response["Payload"].read())
-            if response.get("FunctionError"):
-                raise RuntimeError(
-                    f"Hot reader '{self.hot_reader_arn}' failed: {json.dumps(result)}"
+                response = lambda_client.invoke(
+                    FunctionName=self.hot_reader_arn,
+                    InvocationType="RequestResponse",
+                    Payload=json.dumps(payload).encode("utf-8")
                 )
-            prop = result["propertyValues"].get(self.property_name)
-            if prop:
-                value_dict = prop["propertyValue"]["value"]
-                self.value = list(value_dict.values())[0]
+
+                result = json.loads(response["Payload"].read())
+                if response.get("FunctionError"):
+                    raise RuntimeError(
+                        f"Hot reader '{self.hot_reader_arn}' failed: {json.dumps(result)}"
+                    )
+                prop = result["propertyValues"].get(self.property_name)
+                if prop:
+                    value_dict = prop["propertyValue"]["value"]
+                    self.value = list(value_dict.values())[0]
+                    return
+            except Exception as error:
+                print(f"Warning: Hot read failed for parameter '{self.name}': {error}")
+                self.value = None
                 return
 
         if self.has_configured_value:

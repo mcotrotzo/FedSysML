@@ -115,7 +115,7 @@ class ParameterInfoTests(unittest.TestCase):
             json.loads(invocation["Payload"].decode("utf-8")),
         )
 
-    def test_hot_reader_function_error_is_propagated(self):
+    def test_hot_reader_function_error_returns_none(self):
         lambda_client = Mock()
         lambda_client.invoke.return_value = {
             "FunctionError": "Unhandled",
@@ -123,11 +123,12 @@ class ParameterInfoTests(unittest.TestCase):
                 json.dumps({"errorMessage": "reader failed"}).encode("utf-8")
             ),
         }
-        parameter = collector.ParameterInfo.parseInfo(parameter_data())
+        parameter = collector.ParameterInfo.parseInfo(parameter_data(value=50.0))
 
         with patch.object(collector.boto3, "client", return_value=lambda_client):
-            with self.assertRaisesRegex(RuntimeError, "reader failed"):
-                parameter.fetch_value()
+            parameter.fetch_value()
+
+        self.assertIsNone(parameter.value)
 
 
 class CollectorTests(unittest.TestCase):
@@ -203,6 +204,32 @@ class CollectorTests(unittest.TestCase):
             result,
         )
         self.assertEqual(2, lambda_client.invoke.call_count)
+
+    def test_failed_hot_reader_does_not_skip_other_inputs(self):
+        lambda_client = Mock()
+        lambda_client.invoke.side_effect = [
+            RuntimeError("hot reader unavailable"),
+            {"Payload": io.BytesIO(b'{"propertyValues": {"power": {"propertyValue": {"value": {"doubleValue": 12.5}}}}}')},
+        ]
+        parameters = {"CombinedStrategy": [
+            parameter_data(value=50.0),
+            parameter_data(name="other_power", strategy_name="status"),
+        ]}
+        event = {"e": {"action": {"functionName": "production"}}}
+
+        with (
+            patch.object(collector, "_load_parameters", return_value=parameters),
+            patch.object(collector.boto3, "client", return_value=lambda_client),
+        ):
+            result = collector.collect_values(event)
+
+        self.assertEqual(
+            {"CombinedStrategy": {
+                "production": {"power": None},
+                "status": {"other_power": 12.5},
+            }},
+            result,
+        )
 
     def test_lambda_handler_keeps_legacy_status_code_body_contract(self):
         values = {"CombinedStrategy": {"production": {"power": 12.5}}}
