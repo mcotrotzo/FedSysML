@@ -4,6 +4,8 @@ import os
 import re
 import shutil
 
+from . import deployment
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COLLECTOR_PATH = os.path.join(BASE_DIR, "lambda_functions", "collector")
 FEEDBACK_PATH = os.path.join(BASE_DIR, "lambda_functions", "feedback")
@@ -53,6 +55,16 @@ data "archive_file" "{self.name}_zip" {{
 }}
 
 resource "aws_iam_role" "{self.name}_role" {{
+  lifecycle {{
+    precondition {{
+      condition     = data.external.twin_deployments_at_plan.result.status == "ok"
+      error_message = data.external.twin_deployments_at_plan.result.message
+    }}
+    precondition {{
+      condition     = data.external.twin_deployments_at_apply.result.status == "ok"
+      error_message = data.external.twin_deployments_at_apply.result.message
+    }}
+  }}
   name = "{self.name}-role"
   assume_role_policy = jsonencode({{
     Version = "2012-10-17"
@@ -206,6 +218,7 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
         out_dir = os.path.dirname(os.path.abspath(output_path))
         os.makedirs(out_dir, exist_ok=True)
         self._create_providers()
+        self._add_twin_deployment_checks(out_dir)
 
         all_new_strategies = []
         for fed_twin in self.fed_config.fedTwinConfig.fedTwins:
@@ -222,6 +235,43 @@ resource "aws_lambda_layer_version" "paho_mqtt" {{
 
         with open(output_path, "w") as f:
             f.write("\n\n".join(self.tf_blocks))
+
+    def _add_twin_deployment_checks(self, output_dir: str) -> None:
+        targets = deployment.deployment_targets(self.fed_config)
+        if not any(group.newStrategies for group in self.fed_config.fedTwinConfig.fedTwins):
+            return
+        script_dir = os.path.join(output_dir, ".build", "federation_validation")
+        os.makedirs(script_dir, exist_ok=True)
+        shutil.copy2(deployment.__file__, os.path.join(script_dir, "deployment.py"))
+        self.tf_blocks.append('''
+terraform {
+  required_providers {
+    external = { source = "hashicorp/external" }
+  }
+}
+
+locals {
+  twin_deployment_check_program = [
+    "python",
+    "-c",
+    "import sys; sys.path.insert(0, sys.argv[1]); from deployment import verify_external; verify_external()",
+    "${path.module}/.build/federation_validation",
+  ]
+}
+
+data "external" "twin_deployments_at_plan" {
+  program = local.twin_deployment_check_program
+  query   = { targets = jsonencode(TARGETS) }
+}
+
+data "external" "twin_deployments_at_apply" {
+  program = local.twin_deployment_check_program
+  query = {
+    targets     = jsonencode(TARGETS)
+    apply_clock = timestamp()
+  }
+}
+'''.strip().replace("TARGETS", json.dumps(targets)))
 
     def _create_providers(self):
         seen_regions = set()
