@@ -92,7 +92,6 @@ resource "aws_lambda_function" "{self.name}" {{
   handler          = "{self.handler}"
   runtime          = "{self.runtime}"
   timeout          = {self.timeout}
-  publish          = true
   {layers_line}
 
   environment {{
@@ -123,27 +122,6 @@ def _twin_config_files(path: str) -> list[str]:
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Twin config not found: {path}")
     return [path]
-
-
-TWIN_ALIAS_SUFFIX = "_pipeline"
-
-
-def _alias_resource(strategy_name: str, twin_name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_]", "_", f"{strategy_name}_pipeline_{twin_name}")
-
-
-def _twin_alias(strategy_name: str, twin_name: str) -> str:
-    """Alias of the pipeline Lambda for one twin; its name carries the twin to the pipeline.
-
-    The name ends with '_pipeline' so that the existing event checker permission
-    (lambda:InvokeFunction on '*_pipeline') also covers the alias.
-    """
-    return f"""
-resource "aws_lambda_alias" "{_alias_resource(strategy_name, twin_name)}" {{
-  name             = "{twin_name}{TWIN_ALIAS_SUFFIX}"
-  function_name    = aws_lambda_function.{strategy_name}_pipeline.function_name
-  function_version = aws_lambda_function.{strategy_name}_pipeline.version
-}}"""
 
 
 def _federation_description(ns) -> dict:
@@ -372,8 +350,6 @@ data "external" "twin_deployments_at_apply" {
         else:
             raise ValueError(f"Unsupported feedback type '{feedback.type}' for '{ns.name}'")
 
-        for twin_name in dict.fromkeys(t.name for t in ns.resolved_twins):
-            self.tf_blocks.append(_twin_alias(ns.name, twin_name))
         self.tf_blocks.append(deployer.generate())
 
     def _create_ssm_parameters(self, new_strategies):
@@ -382,8 +358,7 @@ data "external" "twin_deployments_at_apply" {
             for twin, strategy in zip(ns.resolved_twins, ns.resolved_strategies):
                 p_name = f"{twin.ssm_registry_prefix}/{strategy.eventName}"
                 if p_name not in ssm_map: ssm_map[p_name] = (twin.region.replace("-", "_"), [])
-                # each twin calls the pipeline through its own alias, so the pipeline knows the twin
-                ssm_map[p_name][1].append(f"aws_lambda_alias.{_alias_resource(ns.name, twin.name)}.arn")
+                ssm_map[p_name][1].append(f"aws_lambda_function.{ns.name}_pipeline.arn")
 
         for p_name, (alias, arns) in ssm_map.items():
             targets = ", ".join(f'{{type = "lambda", address = {arn}}}' for arn in arns)

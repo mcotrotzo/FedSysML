@@ -54,8 +54,7 @@ class PipelineContextTests(unittest.TestCase):
         return configs
 
     def test_strategy_reads_trigger_from_twin_configs_and_event_is_unchanged(self):
-        context = SimpleNamespace(invoked_function_arn=
-            "arn:aws:lambda:eu-central-1:123456789012:function:ExperimentFederatedStrategy_pipeline:TwinB_pipeline")
+        context = None
         seen = {}
         configs_holder = {}
 
@@ -73,7 +72,8 @@ class PipelineContextTests(unittest.TestCase):
             patch.object(pipeline, "_load_strategy_handler", return_value=strategy),
             patch.object(pipeline, "publish_feedback"),
         ):
-            pipeline.lambda_handler({"e": {"action": {"functionName": "experimentStrategy"}}}, context)
+            pipeline.lambda_handler({"e": {"digital_twin_name": "TwinB",
+                                           "action": {"functionName": "experimentStrategy"}}}, context)
 
         self.assertEqual(collected, seen["event"])
         self.assertEqual({"twin": "TwinB", "strategy": "experimentStrategy"}, seen["trigger"])
@@ -94,19 +94,9 @@ class PipelineContextTests(unittest.TestCase):
                 pipeline.lambda_handler({"e": {"action": {"functionName": "s"}}}, None)
         self.assertIsNone(configs._TRIGGER)
 
-    def test_unqualified_invocation_has_no_twin(self):
-        context = SimpleNamespace(invoked_function_arn=
-            "arn:aws:lambda:eu-central-1:123456789012:function:ExperimentFederatedStrategy_pipeline")
+    def test_event_from_an_old_event_checker_has_no_twin(self):
         self.assertEqual({"twin": None, "strategy": "s"},
-                         pipeline._trigger({"e": {"action": {"functionName": "s"}}}, context))
-
-
-class TwinAliasTests(unittest.TestCase):
-    def test_alias_name_matches_event_checker_permission(self):
-        from domain.terraform import _twin_alias
-        block = _twin_alias("ExperimentFederatedStrategy", "TwinA")
-        self.assertIn('name             = "TwinA_pipeline"', block)
-        self.assertIn("aws_lambda_function.ExperimentFederatedStrategy_pipeline.version", block)
+                         pipeline._trigger({"e": {"action": {"functionName": "s"}}}, None))
 
 
 class MessagesFeedbackTests(unittest.TestCase):
