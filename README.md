@@ -338,6 +338,14 @@ from twin_configs import (trigger, federation, device_id, component_device_id,
 `trigger()` is only available while the strategy runs. The helpers with a `twin` argument
 need `--twin_config` for that twin (section 5).
 
+Both values come from the event the firing twin sends:
+
+- `trigger()["strategy"]` is the name of the twin's own strategy that fired (`e.action.functionName`),
+  i.e. the part after the dot in `strategies` of `fedtwin.json` (`TwinB.experimentStrategy` → `experimentStrategy`).
+- `trigger()["twin"]` is set by the event checker of the firing twin (`e.digital_twin_name`).
+  Twins deployed with an older digital-twin-manager do not send it; redeploy them
+  (`plan`/`apply` updates only the event checker), otherwise `twin` is `None`.
+
 **Environment variables**
 
 | Variable | Content |
