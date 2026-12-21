@@ -291,7 +291,9 @@ A strategy can publish to more than one topic. List the topics by twin in `fedtw
                           "TwinC": "TwinC/iot-data" } }
 ```
 
-Every twin in `topics` must appear in `strategies`. `topic` and `topics` can be combined.
+Keys in `topics` are free names: a twin name or any other label (e.g. `"alerts": "alerts/inverter"`),
+also for twins that are not in `strategies`. The strategy addresses a topic by its key.
+`topic` and `topics` can be combined.
 How a strategy publishes to these topics is shown in section 7.
 
 ## 7. Strategy code reference — what you can read and do

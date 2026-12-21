@@ -187,6 +187,18 @@ class FederationConfigValidationTests(unittest.TestCase):
                     fedtwin_data("Source.missing"),
                 )
 
+    def test_topics_keys_need_not_be_strategy_twins(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config = self._load(
+                Path(temp_dir),
+                fedtwin_data(feedback={"type": "INTERNAL",
+                                       "topics": {"Inverter": "Inverter/iot-data",
+                                                  "alerts": "alerts/inverter"}}),
+            )
+            new_strategy = config.fedTwinConfig.fedTwins[0].newStrategies[0]
+            self.assertEqual({"Inverter": "Inverter/iot-data", "alerts": "alerts/inverter"},
+                             dict(new_strategy.feedback.topics))
+
     def test_external_feedback_without_matching_broker_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(
