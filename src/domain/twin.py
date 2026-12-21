@@ -123,10 +123,6 @@ class FederationConfig(BaseModel):
 
                 if not new_strategy.feedback.topic and not new_strategy.feedback.topics:
                     raise ValueError(f"Feedback of '{new_strategy.name}' needs 'topic' or 'topics'")
-                participants = {ref.split(".")[0] for ref in new_strategy.strategies}
-                unknown = set(new_strategy.feedback.topics) - participants
-                if unknown:
-                    raise ValueError(f"Feedback topics of '{new_strategy.name}' name twins that are not in its strategies: {sorted(unknown)}")
 
                 if new_strategy.feedback.type == "EXTERNAL":
                     key = new_strategy.feedback.brokerKey
